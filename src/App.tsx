@@ -1,0 +1,352 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+type Story = {
+  title: string;
+  fragments: string[];
+};
+
+type Screen = 'setup' | 'loading' | 'active' | 'complete';
+
+const THEMES = [
+  'A garden that remembers everyone who has ever touched it',
+  'A city slowly being reclaimed by the sea',
+  'A message sent backward through time',
+  'The secret life of an abandoned machine',
+  'A forest dreaming about the stars',
+];
+
+// Motion tuning: changed-pixel ratio required to reveal one fragment.
+// Lower this if movement is missed; raise it if tiny movements trigger the story.
+const MOTION_THRESHOLD = 0.055;
+const PIXEL_DELTA = 24;
+const QUIET_REARM_MS = 700;
+const COOLDOWN_MS = 1_100;
+const CALIBRATION_MS = 2_200;
+const IDLE_RESET_MS = 120_000;
+const COMPLETE_RESET_MS = 45_000;
+const SAMPLE_WIDTH = 96;
+const SAMPLE_HEIGHT = 54;
+const SAMPLE_INTERVAL_MS = 100;
+
+function getMotionScore(
+  context: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  previous: Uint8Array | null,
+): { score: number; current: Uint8Array } {
+  context.drawImage(video, 0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT);
+  const pixels = context.getImageData(0, 0, SAMPLE_WIDTH, SAMPLE_HEIGHT).data;
+  const current = new Uint8Array(SAMPLE_WIDTH * SAMPLE_HEIGHT);
+  let changed = 0;
+
+  for (let pixel = 0, rgba = 0; pixel < current.length; pixel += 1, rgba += 4) {
+    const gray = Math.round(
+      pixels[rgba] * 0.299 + pixels[rgba + 1] * 0.587 + pixels[rgba + 2] * 0.114,
+    );
+    current[pixel] = gray;
+    if (previous && Math.abs(gray - previous[pixel]) >= PIXEL_DELTA) {
+      changed += 1;
+    }
+  }
+
+  return { score: previous ? changed / current.length : 0, current };
+}
+
+export default function App() {
+  const [selectedTheme, setSelectedTheme] = useState(THEMES[0]);
+  const [customTheme, setCustomTheme] = useState('');
+  const [screen, setScreen] = useState<Screen>('setup');
+  const [story, setStory] = useState<Story | null>(null);
+  const [revealedCount, setRevealedCount] = useState(0);
+  const [motionScore, setMotionScore] = useState(0);
+  const [statusMessage, setStatusMessage] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
+  const [secondsToReset, setSecondsToReset] = useState<number | null>(null);
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const fragmentsRef = useRef<string[]>([]);
+  const revealedRef = useRef(0);
+  const lastActivityRef = useRef(Date.now());
+  const completeAtRef = useRef<number | null>(null);
+
+  const stopCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+  }, []);
+
+  const resetExperience = useCallback(() => {
+    stopCamera();
+    fragmentsRef.current = [];
+    revealedRef.current = 0;
+    completeAtRef.current = null;
+    setStory(null);
+    setRevealedCount(0);
+    setMotionScore(0);
+    setStatusMessage('');
+    setErrorMessage('');
+    setSecondsToReset(null);
+    setScreen('setup');
+  }, [stopCamera]);
+
+  useEffect(() => () => stopCamera(), [stopCamera]);
+
+  const startExperience = async () => {
+    setErrorMessage('');
+    setScreen('loading');
+    const theme = (customTheme.trim() || selectedTheme).slice(0, 180);
+    let stream: MediaStream | null = null;
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('This browser cannot access a webcam. Open the experience in a modern browser over HTTPS.');
+      }
+
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'user' },
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+      });
+      streamRef.current = stream;
+
+      const video = videoRef.current;
+      if (!video) throw new Error('The camera view could not be initialized.');
+      video.srcObject = stream;
+      await video.play();
+
+      const response = await fetch('/api/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme }),
+      });
+
+      const payload = (await response.json()) as Story | { error?: string };
+      if (!response.ok) {
+        throw new Error('error' in payload && payload.error ? payload.error : 'The story could not be created.');
+      }
+
+      const nextStory = payload as Story;
+      if (!nextStory.title || !Array.isArray(nextStory.fragments) || nextStory.fragments.length !== 10) {
+        throw new Error('The story service returned an incomplete story. Please try again.');
+      }
+
+      fragmentsRef.current = nextStory.fragments;
+      revealedRef.current = 0;
+      lastActivityRef.current = Date.now();
+      completeAtRef.current = null;
+      setStory(nextStory);
+      setRevealedCount(0);
+      setStatusMessage('Let the camera settle. Then move to release the first line.');
+      setScreen('active');
+    } catch (error) {
+      stream?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      if (videoRef.current) videoRef.current.srcObject = null;
+      setScreen('setup');
+      setErrorMessage(error instanceof Error ? error.message : 'Something went wrong. Please try again.');
+    }
+  };
+
+  // Sample a tiny grayscale image locally. No camera frames are sent to the server.
+  useEffect(() => {
+    if (screen !== 'active' || !streamRef.current) return;
+
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    const context = canvas?.getContext('2d', { willReadFrequently: true });
+    if (!video || !canvas || !context) return;
+
+    canvas.width = SAMPLE_WIDTH;
+    canvas.height = SAMPLE_HEIGHT;
+
+    let previous: Uint8Array | null = null;
+    let animationFrame = 0;
+    let lastSampleAt = 0;
+    let quietSince: number | null = null;
+    let armed = true;
+    let lastTriggerAt = 0;
+    const calibrationEndsAt = performance.now() + CALIBRATION_MS;
+
+    const sample = (now: number) => {
+      animationFrame = requestAnimationFrame(sample);
+      if (now - lastSampleAt < SAMPLE_INTERVAL_MS || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        return;
+      }
+      lastSampleAt = now;
+
+      try {
+        const result = getMotionScore(context, video, previous);
+        previous = result.current;
+        setMotionScore(result.score);
+
+        if (now < calibrationEndsAt) return;
+
+        if (result.score < MOTION_THRESHOLD * 0.35) {
+          if (quietSince === null) quietSince = now;
+          if (now - quietSince >= QUIET_REARM_MS) armed = true;
+          return;
+        }
+
+        quietSince = null;
+        if (result.score >= MOTION_THRESHOLD && armed && now - lastTriggerAt >= COOLDOWN_MS) {
+          armed = false;
+          lastTriggerAt = now;
+          const nextIndex = revealedRef.current + 1;
+          if (nextIndex <= fragmentsRef.current.length) {
+            revealedRef.current = nextIndex;
+            setRevealedCount(nextIndex);
+            lastActivityRef.current = Date.now();
+            setStatusMessage('A movement. A new line.');
+          }
+        }
+      } catch {
+        // Camera frames can occasionally be unavailable while the browser is switching devices.
+      }
+    };
+
+    animationFrame = requestAnimationFrame(sample);
+    return () => cancelAnimationFrame(animationFrame);
+  }, [screen]);
+
+  useEffect(() => {
+    if (screen !== 'active' || !story || revealedCount < story.fragments.length) return;
+    completeAtRef.current = Date.now();
+    setStatusMessage('The story is complete. It will begin again shortly.');
+    setScreen('complete');
+  }, [revealedCount, screen, story]);
+
+  // Kiosk reset: two minutes without movement, or 45 seconds after the final fragment.
+  useEffect(() => {
+    if (screen !== 'active' && screen !== 'complete') return;
+
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      const remaining = screen === 'complete'
+        ? Math.max(0, COMPLETE_RESET_MS - (now - (completeAtRef.current ?? now)))
+        : Math.max(0, IDLE_RESET_MS - (now - lastActivityRef.current));
+      setSecondsToReset(Math.ceil(remaining / 1_000));
+      if (remaining <= 0) resetExperience();
+    }, 1_000);
+
+    return () => window.clearInterval(interval);
+  }, [resetExperience, screen]);
+
+  const progress = story ? Math.min(100, (revealedCount / story.fragments.length) * 100) : 0;
+  const motionPercent = Math.min(100, (motionScore / (MOTION_THRESHOLD * 2.2)) * 100);
+
+  return (
+    <main className="app-shell">
+      <video ref={videoRef} className="camera-source" muted playsInline aria-hidden="true" />
+      <canvas ref={canvasRef} className="analysis-canvas" aria-hidden="true" />
+
+      <header className="topbar">
+        <div className="wordmark"><span className="wordmark-mark" /> SOMETHING MOVES</div>
+        <div className="topbar-note">A story revealed by movement</div>
+      </header>
+
+      {screen === 'setup' && (
+        <section className="setup-screen">
+          <div className="eyebrow">AN INTERACTIVE POEM</div>
+          <h1>Some stories<br /><em>need a body.</em></h1>
+          <p className="intro-copy">
+            Choose a starting point. Then step into the frame. Each deliberate movement
+            will uncover another part of a story.
+          </p>
+
+          <div className="theme-panel">
+            <label className="field-label" htmlFor="theme-select">CHOOSE A THEME</label>
+            <select
+              id="theme-select"
+              value={selectedTheme}
+              onChange={(event) => setSelectedTheme(event.target.value)}
+            >
+              {THEMES.map((theme) => <option key={theme} value={theme}>{theme}</option>)}
+            </select>
+            <div className="or-divider"><span /> OR WRITE YOUR OWN <span /></div>
+            <textarea
+              value={customTheme}
+              onChange={(event) => setCustomTheme(event.target.value.slice(0, 180))}
+              maxLength={180}
+              placeholder="A lighthouse that collects lost dreams..."
+              rows={2}
+            />
+            <div className="field-footnote"><span>KEEP IT OPEN-ENDED</span><span>{customTheme.length}/180</span></div>
+          </div>
+
+          {errorMessage && <div className="error-message" role="alert">{errorMessage}</div>}
+
+          <button className="primary-button" onClick={startExperience}>
+            <span>Begin the story</span><span aria-hidden="true">↗</span>
+          </button>
+          <p className="privacy-note"><span className="privacy-dot" /> Camera frames are analyzed on this device and are never uploaded.</p>
+          <div className="bottom-instruction">YOU WILL NEED A CAMERA · MOVE AT YOUR OWN PACE</div>
+        </section>
+      )}
+
+      {screen === 'loading' && (
+        <section className="loading-screen" aria-live="polite">
+          <div className="loading-orbit"><span /><span /><span /></div>
+          <div className="eyebrow">PREPARING YOUR STORY</div>
+          <h2>Finding the first words.</h2>
+          <p>Allow camera access, then give the story a moment to gather.</p>
+        </section>
+      )}
+
+      {(screen === 'active' || screen === 'complete') && story && (
+        <section className="story-screen">
+          <div className="story-heading">
+            <div>
+              <div className="eyebrow">A STORY IN TEN MOVEMENTS</div>
+              <h1>{story.title}</h1>
+            </div>
+            <button className="text-button" onClick={resetExperience}>Start over ↗</button>
+          </div>
+
+          <div className="progress-row">
+            <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>
+            <span className="progress-count">{String(revealedCount).padStart(2, '0')} / 10</span>
+          </div>
+
+          <div className="fragments" aria-live="polite" aria-relevant="additions">
+            {story.fragments.slice(0, revealedCount).map((fragment, index) => (
+              <article className={`fragment ${index === revealedCount - 1 ? 'fragment-new' : ''}`} key={index}>
+                <span className="fragment-number">{String(index + 1).padStart(2, '0')}</span>
+                <p>{fragment}</p>
+              </article>
+            ))}
+            {revealedCount === 0 && (
+              <div className="waiting-message">
+                <span className="waiting-pulse" />
+                <p>Stand within view.<br /><em>Let the room become still.</em></p>
+              </div>
+            )}
+          </div>
+
+          <div className="movement-footer">
+            <div className="movement-status">
+              <span className={`status-indicator ${screen === 'complete' ? 'status-complete' : ''}`} />
+              <span>{screen === 'complete' ? 'STORY COMPLETE' : statusMessage || 'WAITING FOR MOVEMENT'}</span>
+            </div>
+            {screen === 'active' ? (
+              <div className="motion-meter" aria-label="Movement detector activity">
+                <span>MOTION</span>
+                <div className="meter-track"><i style={{ width: `${motionPercent}%` }} /></div>
+              </div>
+            ) : (
+              <div className="reset-countdown">RESET IN {secondsToReset ?? 45}s</div>
+            )}
+          </div>
+        </section>
+      )}
+
+      <footer className="site-footer">
+        <span>MOVE / REVEAL / REMEMBER</span>
+        <span>AN EXPERIMENT IN PRESENCE</span>
+      </footer>
+    </main>
+  );
+}
