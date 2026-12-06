@@ -59,7 +59,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       },
     });
     const response = await openai.responses.create({
-      model: process.env.OPENROUTER_MODEL || 'openai/gpt-4.1-mini',
+      model: process.env.OPENROUTER_MODEL || 'openai/gpt-5.4-mini',
       max_output_tokens: 900,
       instructions: [
         'You are a poetic storyteller writing for an interactive public art installation.',

@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import {
+  SlidersHorizontal,
+  RotateCcw,
+  Info,
+  X,
+} from 'lucide-react';
+
 type Story = {
   title: string;
   fragments: string[];
@@ -17,7 +24,8 @@ const THEMES = [
 
 // Motion tuning: changed-pixel ratio required to reveal one fragment.
 // Lower this if movement is missed; raise it if tiny movements trigger the story.
-const MOTION_THRESHOLD = 0.055;
+const DEFAULT_MOTION_THRESHOLD = 0.055;
+const MOTION_METER_MAX = 0.20;
 const PIXEL_DELTA = 24;
 const QUIET_REARM_MS = 700;
 const COOLDOWN_MS = 1_100;
@@ -58,15 +66,23 @@ export default function App() {
   const [story, setStory] = useState<Story | null>(null);
   const [revealedCount, setRevealedCount] = useState(0);
   const [motionScore, setMotionScore] = useState(0);
+  const [motionThreshold, setMotionThreshold] = useState(
+    DEFAULT_MOTION_THRESHOLD
+  );
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [secondsToReset, setSecondsToReset] = useState<number | null>(null);
+
+  // Interface controls
+  const [isControlPanelOpen, setIsControlPanelOpen] = useState(false);
+  const [isInfoOpen, setIsInfoOpen] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fragmentsRef = useRef<string[]>([]);
   const revealedRef = useRef(0);
+  const motionThresholdRef = useRef(DEFAULT_MOTION_THRESHOLD);
   const lastActivityRef = useRef(Date.now());
   const completeAtRef = useRef<number | null>(null);
 
@@ -88,6 +104,8 @@ export default function App() {
     setErrorMessage('');
     setSecondsToReset(null);
     setScreen('setup');
+    setIsControlPanelOpen(false);
+    setIsInfoOpen(false);
   }, [stopCamera]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
@@ -185,14 +203,18 @@ export default function App() {
 
         if (now < calibrationEndsAt) return;
 
-        if (result.score < MOTION_THRESHOLD * 0.35) {
+        if (result.score < motionThresholdRef.current * 0.35) {
           if (quietSince === null) quietSince = now;
           if (now - quietSince >= QUIET_REARM_MS) armed = true;
           return;
         }
 
         quietSince = null;
-        if (result.score >= MOTION_THRESHOLD && armed && now - lastTriggerAt >= COOLDOWN_MS) {
+        if (
+          result.score >= motionThresholdRef.current &&
+          armed &&
+          now - lastTriggerAt >= COOLDOWN_MS)
+        {
           armed = false;
           lastTriggerAt = now;
           const nextIndex = revealedRef.current + 1;
@@ -236,7 +258,7 @@ export default function App() {
   }, [resetExperience, screen]);
 
   const progress = story ? Math.min(100, (revealedCount / story.fragments.length) * 100) : 0;
-  const motionPercent = Math.min(100, (motionScore / (MOTION_THRESHOLD * 2.2)) * 100);
+  const motionPercent = Math.min(100, (motionScore / (motionThresholdRef * 2.2)) * 100);
 
   return (
     <main className="app-shell">
@@ -244,9 +266,302 @@ export default function App() {
       <canvas ref={canvasRef} className="analysis-canvas" aria-hidden="true" />
 
       <header className="topbar">
-        <div className="wordmark"><span className="wordmark-mark" /> SOMETHING MOVES</div>
-        <div className="topbar-note">A story revealed by movement</div>
+        <div className="wordmark">
+          <span className="wordmark-mark" />
+          SOMETHING MOVES
+        </div>
+
+        <div className="topbar-actions">
+
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Toggle control panel"
+            aria-expanded={isControlPanelOpen}
+            aria-controls="control-panel"
+            title="Controls"
+            onClick={() => {
+              setIsControlPanelOpen((open) => !open);
+              setIsInfoOpen(false);
+            }}
+          >
+            <SlidersHorizontal size={19} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Reset experience"
+            title="Reset"
+            onClick={resetExperience}
+          >
+            <RotateCcw size={19} />
+          </button>
+
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Project information"
+            title="About"
+            onClick={() => {
+              setIsInfoOpen((open) => !open);
+              setIsControlPanelOpen(false);
+            }}
+          >
+            <Info size={19} />
+          </button>
+
+        </div>
       </header>
+
+      {isControlPanelOpen && (
+        <>
+          <button
+            type="button"
+            className="panel-backdrop"
+            aria-label="Close control panel"
+            onClick={() => setIsControlPanelOpen(false)}
+          />
+
+          <aside
+            id="control-panel"
+            className="control-panel"
+            aria-label="Experience controls"
+          >
+
+            <div className="panel-heading">
+              <div>
+                <div className="eyebrow">CONFIGURATION</div>
+                <h2>Controls</h2>
+              </div>
+
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close controls"
+                onClick={() => setIsControlPanelOpen(false)}
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <div className="panel-section">
+
+              <div className="eyebrow">01 / STORY</div>
+
+              <div className="theme-panel">
+
+                <label className="field-label" htmlFor="theme-select">
+                  CHOOSE A THEME
+                </label>
+
+                <select
+                  id="theme-select"
+                  value={selectedTheme}
+                  onChange={(event) => setSelectedTheme(event.target.value)}
+                >
+                  {THEMES.map((theme) => (
+                    <option key={theme} value={theme}>
+                      {theme}
+                    </option>
+                  ))}
+                </select>
+
+                <div className="or-divider">
+                  <span />
+                  OR WRITE YOUR OWN
+                  <span />
+                </div>
+
+                <textarea
+                  value={customTheme}
+                  onChange={(event) =>
+                    setCustomTheme(event.target.value.slice(0, 180))
+                  }
+                  maxLength={180}
+                  placeholder="A lighthouse that collects lost dreams..."
+                  rows={3}
+                />
+
+                <div className="field-footnote">
+                  <span>KEEP IT OPEN-ENDED</span>
+                  <span>{customTheme.length}/180</span>
+                </div>
+
+              </div>
+
+              <p className="panel-note">
+                Your selected theme will be used when the next story begins.
+              </p>
+
+            </div>
+
+            <div className="panel-section">
+              <div className="eyebrow">02 / MOVEMENT</div>
+
+              <div className="motion-control">
+
+                <div className="motion-control-heading">
+                  <label htmlFor="motion-threshold">
+                    MOTION THRESHOLD
+                  </label>
+
+                  <output htmlFor="motion-threshold">
+                    {(motionThreshold * 100).toFixed(1)}%
+                  </output>
+                </div>
+
+                <input
+                  id="motion-threshold"
+                  className="motion-threshold-slider"
+                  type="range"
+                  min="1"
+                  max="15"
+                  step="0.5"
+                  value={motionThreshold * 100}
+                  onChange={(event) => {
+                    const nextThreshold =
+                      Number(event.target.value) / 100;
+
+                    motionThresholdRef.current = nextThreshold;
+                    setMotionThreshold(nextThreshold);
+                  }}
+                  aria-label="Motion detection threshold"
+                />
+
+                <div className="range-scale">
+                  <span>MORE SENSITIVE</span>
+                  <span>LESS SENSITIVE</span>
+                </div>
+
+                <div className="motion-live">
+
+                  <div className="motion-live-heading">
+                    <span>LIVE MOTION</span>
+
+                    <strong>
+                      {screen === 'active'
+                        ? `${(motionScore * 100).toFixed(1)}%`
+                        : 'STANDBY'}
+                    </strong>
+                  </div>
+
+                  {screen === 'active' ? (
+                    <div
+                      className="motion-live-track"
+                      role="meter"
+                      aria-label="Current motion level"
+                      aria-valuemin={0}
+                      aria-valuemax={20}
+                      aria-valuenow={Math.min(
+                        20,
+                        Number((motionScore * 100).toFixed(1))
+                      )}
+                    >
+                      <span
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            (motionScore / MOTION_METER_MAX) * 100
+                          )}%`
+                        }}
+                      />
+
+                      <i
+                        className="motion-threshold-marker"
+                        style={{
+                          left: `${Math.min(
+                            100,
+                            (motionThreshold / MOTION_METER_MAX) * 100
+                          )}%`
+                        }}
+                      />
+                    </div>
+                  ) : (
+                    <p className="panel-note">
+                      Live motion readings appear once a story is active.
+                    </p>
+                  )}
+
+                  <p className="motion-live-note">
+                    The marker indicates the movement required
+                    to reveal the next fragment.
+                  </p>
+
+                </div>
+
+              </div>
+            </div>
+
+            <div className="panel-section">
+              <div className="eyebrow">03 / VISUAL LAYER</div>
+              <p className="panel-note">
+                Choose between camera silhouette and generative visuals here.
+              </p>
+            </div>
+
+          </aside>
+        </>
+      )}
+
+      {isInfoOpen && (
+        <div className="modal-backdrop">
+
+          <section
+            className="info-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="info-title"
+          >
+
+            <div className="modal-heading">
+              <div className="eyebrow">ABOUT THIS PROJECT</div>
+
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close information"
+                onClick={() => setIsInfoOpen(false)}
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <h2 id="info-title">Something Moves</h2>
+
+            <p>
+              Something Moves is an interactive poetry experiment.
+              A story unfolds through the physical presence and movement
+              of the visitor.
+            </p>
+
+            <p>
+              Each visitor begins with a theme. An AI-generated story
+              is then gradually revealed through movement in front
+              of a camera.
+            </p>
+
+            <div className="info-divider" />
+
+            <div className="eyebrow">HOW IT WORKS</div>
+
+            <ol>
+              <li>Choose a theme from the control panel.</li>
+              <li>Allow the camera to initialize and the image to settle.</li>
+              <li>Move within the camera's field of view.</li>
+              <li>Each qualifying movement reveals another part of the story.</li>
+              <li>Continue until the story is complete.</li>
+            </ol>
+
+            <p className="info-footnote">
+              Camera frames are analyzed locally in your browser.
+              They are never uploaded to the AI service.
+            </p>
+
+          </section>
+
+        </div>
+      )}
 
       {screen === 'setup' && (
         <section className="setup-screen">
@@ -257,25 +572,11 @@ export default function App() {
             will uncover another part of a story.
           </p>
 
-          <div className="theme-panel">
-            <label className="field-label" htmlFor="theme-select">CHOOSE A THEME</label>
-            <select
-              id="theme-select"
-              value={selectedTheme}
-              onChange={(event) => setSelectedTheme(event.target.value)}
-            >
-              {THEMES.map((theme) => <option key={theme} value={theme}>{theme}</option>)}
-            </select>
-            <div className="or-divider"><span /> OR WRITE YOUR OWN <span /></div>
-            <textarea
-              value={customTheme}
-              onChange={(event) => setCustomTheme(event.target.value.slice(0, 180))}
-              maxLength={180}
-              placeholder="A lighthouse that collects lost dreams..."
-              rows={2}
-            />
-            <div className="field-footnote"><span>KEEP IT OPEN-ENDED</span><span>{customTheme.length}/180</span></div>
-          </div>
+          <p className="intro-copy">
+            Open the control panel to choose a theme, or begin with
+            the default. Then step into the frame. Each deliberate
+            movement will uncover another part of a story.
+          </p>
 
           {errorMessage && <div className="error-message" role="alert">{errorMessage}</div>}
 
