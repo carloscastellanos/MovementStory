@@ -1,3 +1,5 @@
+import VisualLayer from './VisualLayer';
+
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
@@ -5,6 +7,8 @@ import {
   RotateCcw,
   Info,
   X,
+  Camera,
+  Sparkles,
 } from 'lucide-react';
 
 type Story = {
@@ -13,6 +17,7 @@ type Story = {
 };
 
 type Screen = 'setup' | 'loading' | 'active' | 'complete';
+type VisualMode = 'silhouette' | 'generative';
 
 const THEMES = [
   'A garden that remembers everyone who has ever touched it',
@@ -30,7 +35,7 @@ const PIXEL_DELTA = 24;
 const QUIET_REARM_MS = 700;
 const COOLDOWN_MS = 1_100;
 const CALIBRATION_MS = 2_200;
-const IDLE_RESET_MS = 120_000;
+const DEFAULT_IDLE_RESET_SECONDS = 60;
 const COMPLETE_RESET_MS = 45_000;
 const SAMPLE_WIDTH = 96;
 const SAMPLE_HEIGHT = 54;
@@ -66,9 +71,8 @@ export default function App() {
   const [story, setStory] = useState<Story | null>(null);
   const [revealedCount, setRevealedCount] = useState(0);
   const [motionScore, setMotionScore] = useState(0);
-  const [motionThreshold, setMotionThreshold] = useState(
-    DEFAULT_MOTION_THRESHOLD
-  );
+  const [motionThreshold, setMotionThreshold] = useState(DEFAULT_MOTION_THRESHOLD);
+  const [idleResetSeconds, setIdleResetSeconds] = useState(DEFAULT_IDLE_RESET_SECONDS);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [secondsToReset, setSecondsToReset] = useState<number | null>(null);
@@ -76,6 +80,7 @@ export default function App() {
   // Interface controls
   const [isControlPanelOpen, setIsControlPanelOpen] = useState(false);
   const [isInfoOpen, setIsInfoOpen] = useState(false);
+  const [visualMode, setVisualMode] = useState<VisualMode>('generative');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -83,6 +88,7 @@ export default function App() {
   const fragmentsRef = useRef<string[]>([]);
   const revealedRef = useRef(0);
   const motionThresholdRef = useRef(DEFAULT_MOTION_THRESHOLD);
+  const idleResetMsRef = useRef(DEFAULT_IDLE_RESET_SECONDS * 1000);
   const lastActivityRef = useRef(Date.now());
   const completeAtRef = useRef<number | null>(null);
 
@@ -241,7 +247,7 @@ export default function App() {
     setScreen('complete');
   }, [revealedCount, screen, story]);
 
-  // Kiosk reset: two minutes without movement, or 45 seconds after the final fragment.
+  // Kiosk reset
   useEffect(() => {
     if (screen !== 'active' && screen !== 'complete') return;
 
@@ -249,7 +255,7 @@ export default function App() {
       const now = Date.now();
       const remaining = screen === 'complete'
         ? Math.max(0, COMPLETE_RESET_MS - (now - (completeAtRef.current ?? now)))
-        : Math.max(0, IDLE_RESET_MS - (now - lastActivityRef.current));
+        : Math.max(0, idleResetMsRef.current - (now - lastActivityRef.current));
       setSecondsToReset(Math.ceil(remaining / 1_000));
       if (remaining <= 0) resetExperience();
     }, 1_000);
@@ -258,7 +264,7 @@ export default function App() {
   }, [resetExperience, screen]);
 
   const progress = story ? Math.min(100, (revealedCount / story.fragments.length) * 100) : 0;
-  const motionPercent = Math.min(100, (motionScore / (motionThresholdRef * 2.2)) * 100);
+  const motionPercent = Math.min(100, (motionScore / MOTION_METER_MAX) * 100);
 
   return (
     <main className="app-shell">
@@ -268,7 +274,7 @@ export default function App() {
       <header className="topbar">
         <div className="wordmark">
           <span className="wordmark-mark" />
-          SOMETHING MOVES
+          MovementStory
         </div>
 
         <div className="topbar-actions">
@@ -491,13 +497,123 @@ export default function App() {
                 </div>
 
               </div>
+              <div className="idle-timeout-control">
+
+                <div className="motion-control-heading">
+
+                  <label htmlFor="idle-timeout">
+                    KIOSK IDLE RESET
+                  </label>
+
+                  <output htmlFor="idle-timeout">
+                    {idleResetSeconds} SEC
+                  </output>
+
+                </div>
+
+                <input
+                  id="idle-timeout"
+                  className="motion-threshold-slider"
+                  type="range"
+                  min="15"
+                  max="300"
+                  step="15"
+                  value={idleResetSeconds}
+                  onChange={(event) => {
+
+                    const nextSeconds = Number(event.target.value);
+
+                    idleResetMsRef.current = nextSeconds * 1000;
+
+                    setIdleResetSeconds(nextSeconds);
+
+                  }}
+                  aria-label="Kiosk inactivity reset timeout"
+                />
+
+                <div className="range-scale">
+                  <span>15 SECONDS</span>
+                  <span>5 MINUTES</span>
+                </div>
+
+                <p className="motion-live-note">
+                  Return to the opening screen after this period
+                  without a qualifying movement.
+                </p>
+
+              </div>
             </div>
 
             <div className="panel-section">
+
               <div className="eyebrow">03 / VISUAL LAYER</div>
+
               <p className="panel-note">
-                Choose between camera silhouette and generative visuals here.
+                Choose how movement shapes the visual experience.
               </p>
+
+              <div className="visual-mode-options">
+
+                {/* Camera Silhouette */}
+
+                <button
+                  type="button"
+                  className={`visual-mode-option ${
+                    visualMode === 'silhouette' ? 'is-selected' : ''
+                  }`}
+                  aria-pressed={visualMode === 'silhouette'}
+                  onClick={() => setVisualMode('silhouette')}
+                >
+
+                  <span className="visual-mode-icon">
+                    <Camera size={21} />
+                  </span>
+
+                  <span className="visual-mode-copy">
+                    <strong>Camera Silhouette</strong>
+                    <small>
+                      Live image, ghosting and motion trails
+                    </small>
+                  </span>
+
+                  <span className="visual-mode-indicator" />
+
+                </button>
+
+
+                {/* Generative Shapes */}
+
+                <button
+                  type="button"
+                  className={`visual-mode-option ${
+                    visualMode === 'generative' ? 'is-selected' : ''
+                  }`}
+                  aria-pressed={visualMode === 'generative'}
+                  onClick={() => setVisualMode('generative')}
+                >
+
+                  <span className="visual-mode-icon">
+                    <Sparkles size={21} />
+                  </span>
+
+                  <span className="visual-mode-copy">
+                    <strong>Generative Shapes</strong>
+                    <small>
+                      Organic forms, particles and dynamic colors
+                    </small>
+                  </span>
+
+                  <span className="visual-mode-indicator" />
+
+                </button>
+
+              </div>
+
+              <p className="panel-note">
+                Visual behavior responds continuously to movement,
+                independently of story reveals.
+              </p>
+
             </div>
 
           </aside>
@@ -527,10 +643,10 @@ export default function App() {
               </button>
             </div>
 
-            <h2 id="info-title">Something Moves</h2>
+            <h2 id="info-title">MovementStory</h2>
 
             <p>
-              Something Moves is an interactive poetry experiment.
+              MovementStory is an interactive poetry experiment.
               A story unfolds through the physical presence and movement
               of the visitor.
             </p>
@@ -565,12 +681,8 @@ export default function App() {
 
       {screen === 'setup' && (
         <section className="setup-screen">
-          <div className="eyebrow">AN INTERACTIVE POEM</div>
+          <div className="eyebrow">A MOTION-ACTIVATED STORY GENERATOR</div>
           <h1>Some stories<br /><em>need a body.</em></h1>
-          <p className="intro-copy">
-            Choose a starting point. Then step into the frame. Each deliberate movement
-            will uncover another part of a story.
-          </p>
 
           <p className="intro-copy">
             Open the control panel to choose a theme, or begin with
@@ -599,6 +711,11 @@ export default function App() {
 
       {(screen === 'active' || screen === 'complete') && story && (
         <section className="story-screen">
+          <VisualLayer
+            mode={visualMode}
+            video={videoRef.current}
+            motionScore={motionScore}
+          />
           <div className="story-heading">
             <div>
               <div className="eyebrow">A STORY IN TEN MOVEMENTS</div>

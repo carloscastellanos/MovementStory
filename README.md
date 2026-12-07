@@ -1,4 +1,4 @@
-# Something Moves
+# MovementStory
 
 A kiosk-style React + TypeScript experience in which webcam movement reveals a short AI-generated story one fragment at a time.
 
