@@ -646,7 +646,7 @@ export default function App() {
             <h2 id="info-title">MovementStory</h2>
 
             <p>
-              MovementStory is an interactive poetry experiment.
+              MovementStory is an interactive narrative experiment.
               A story unfolds through the physical presence and movement
               of the visitor.
             </p>
@@ -672,6 +672,10 @@ export default function App() {
             <p className="info-footnote">
               Camera frames are analyzed locally in your browser.
               They are never uploaded to the AI service.
+            </p>
+
+            <p className="info-footnote">
+              Created by <a href="https://ccastellanos.com" target="_blank">Carlos Castellanos</a>
             </p>
 
           </section>
@@ -763,7 +767,7 @@ export default function App() {
 
       <footer className="site-footer">
         <span>MOVE / REVEAL / REMEMBER</span>
-        <span>AN EXPERIMENT IN PRESENCE</span>
+        <span>AN EXPERIMENT IN EMBODIED STORYTELLING</span>
       </footer>
     </main>
   );
