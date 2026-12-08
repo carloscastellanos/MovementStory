@@ -669,10 +669,10 @@ export default function App() {
               <li>Continue until the story is complete.</li>
             </ol>
 
-            <p className="info-footnote">
+{/*             <p className="info-footnote">
               Camera frames are analyzed locally in your browser.
               They are never uploaded to the AI service.
-            </p>
+            </p> */}
 
             <p className="info-footnote">
               Created by <a href="https://ccastellanos.com" target="_blank">Carlos Castellanos</a>
@@ -700,7 +700,7 @@ export default function App() {
             <span>Begin the story</span><span aria-hidden="true">↗</span>
           </button>
           <p className="privacy-note"><span className="privacy-dot" /> Camera frames are analyzed on this device and are never uploaded.</p>
-          <div className="bottom-instruction">YOU WILL NEED A CAMERA · MOVE AT YOUR OWN PACE</div>
+          <div className="bottom-instruction">CAMERA REQUIRED</div>
         </section>
       )}
 
@@ -766,8 +766,8 @@ export default function App() {
       )}
 
       <footer className="site-footer">
-        <span>MOVE / REVEAL / REMEMBER</span>
         <span>AN EXPERIMENT IN EMBODIED STORYTELLING</span>
+        <span>CREATED BY CARLOS CASTELLANOS</span>
       </footer>
     </main>
   );
